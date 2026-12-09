@@ -24,7 +24,7 @@ jobs:
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "VolumeCurb"
+          rootProject.name = "SoundCurb"
           include(":app")
           EOF_FILE
           cat > build.gradle.kts <<'EOF_FILE'
@@ -50,8 +50,16 @@ jobs:
                   applicationId = "com.volumecurb"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+                  versionName = "1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+              }
+              signingConfigs {
+                  getByName("debug") {
+                      storeFile = rootProject.file("murmur.jks")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -70,7 +78,7 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
               <application
-                  android:label="Volume Curb"
+                  android:label="Sound Curb"
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -169,9 +177,14 @@ jobs:
               }
 
               // pct = percent of the phone's current volume (100 = unchanged)
+              // below 100: gentle curve (10*log10) so percentages don't drop too fast
+              // above 100: full amplitude gain (20*log10), up to 800% = +18 dB
               private fun apply(pct: Int) {
-                  val mb = if (pct <= 0) -9000
-                  else maxOf(-9000, Math.round(2000.0 * Math.log10(pct / 100.0)).toInt())
+                  val mb = when {
+                      pct <= 0 -> -9000
+                      pct < 100 -> Math.round(1000.0 * Math.log10(pct / 100.0)).toInt()
+                      else -> Math.round(2000.0 * Math.log10(pct / 100.0)).toInt()
+                  }
                   try {
                       if (enhancer == null) enhancer = LoudnessEnhancer(0)
                       enhancer?.setTargetGain(mb)
@@ -191,10 +204,10 @@ jobs:
 
               private fun startAsForeground() {
                   val nm = getSystemService(NotificationManager::class.java)
-                  nm.createNotificationChannel(NotificationChannel("vol", "Volume Curb", NotificationManager.IMPORTANCE_LOW))
+                  nm.createNotificationChannel(NotificationChannel("vol", "Sound Curb", NotificationManager.IMPORTANCE_LOW))
                   val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
                   val n = Notification.Builder(this, "vol")
-                      .setContentTitle("Volume Curb is active")
+                      .setContentTitle("Sound Curb is active")
                       .setContentText("Tap to adjust")
                       .setSmallIcon(android.R.drawable.ic_lock_silent_mode)
                       .setContentIntent(pi).build()
@@ -215,152 +228,242 @@ jobs:
 
           import android.Manifest
           import android.app.Activity
-          import android.content.Context
           import android.content.Intent
-          import android.graphics.*
-          import android.graphics.drawable.GradientDrawable
+          import android.content.SharedPreferences
+          import android.graphics.Color
           import android.os.Build
           import android.os.Bundle
-          import android.view.Gravity
-          import android.view.MotionEvent
           import android.view.View
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
-
-          class SliderView(ctx: Context) : View(ctx) {
-              var pct = 100
-              var onChange: (Int) -> Unit = {}
-              private val d = resources.displayMetrics.density
-              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-              private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = Color.WHITE
-                  textAlign = Paint.Align.CENTER
-                  textSize = 22 * d
-                  typeface = Typeface.DEFAULT_BOLD
-                  setShadowLayer(4 * d, 0f, 0f, Color.BLACK)
-              }
-              private val pad: Float get() = 24 * d
-
-              override fun onDraw(c: Canvas) {
-                  val cx = width / 2f
-                  val half = 50 * d
-                  val top = pad
-                  val bottom = height - pad
-                  val h = bottom - top
-                  val ty = top + h * (1 - pct / 200f)
-                  val track = Path().apply {
-                      addRoundRect(RectF(cx - half, top, cx + half, bottom), 40 * d, 40 * d, Path.Direction.CW)
-                  }
-                  paint.style = Paint.Style.FILL
-                  paint.color = 0xFF232323.toInt()
-                  c.drawPath(track, paint)
-
-                  c.save()
-                  c.clipPath(track)
-                  paint.shader = LinearGradient(0f, ty, 0f, bottom, 0xFF4FC3F7.toInt(), 0x154FC3F7, Shader.TileMode.CLAMP)
-                  c.drawRect(cx - half, ty, cx + half, bottom, paint)
-                  paint.shader = null
-                  // small marks showing the 100% (normal) position
-                  val ny = top + h / 2
-                  paint.color = 0x66FFFFFF
-                  paint.strokeWidth = 2 * d
-                  c.drawLine(cx - half, ny, cx - half + 14 * d, ny, paint)
-                  c.drawLine(cx + half - 14 * d, ny, cx + half, ny, paint)
-                  c.restore()
-
-                  paint.color = Color.WHITE
-                  c.drawCircle(cx, ty, 9 * d, paint)
-                  val textY = if (ty + 60 * d < bottom - 20 * d) ty + 56 * d else ty - 40 * d
-                  c.drawText("$pct%", cx, textY, label)
-              }
-
-              override fun onTouchEvent(e: MotionEvent): Boolean {
-                  parent?.requestDisallowInterceptTouchEvent(true)
-                  val h = height - 2 * pad
-                  var v = Math.round((1 - (e.y - pad) / h) * 200).coerceIn(0, 200)
-                  if (Math.abs(v - 100) <= 2) v = 100
-                  if (v != pct) {
-                      pct = v
-                      invalidate()
-                      onChange(pct)
-                  }
-                  return true
-              }
-          }
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
 
           class MainActivity : Activity() {
+              private lateinit var prefs: SharedPreferences
+              @Volatile private var active = false
+
+              private fun send(pct: Int) {
+                  startForegroundService(Intent(this, VolumeService::class.java).putExtra("pct", pct))
+              }
+
+              inner class Bridge {
+                  @JavascriptInterface
+                  fun state(): String = "{\"pct\":" + prefs.getInt("pct", 100) + ",\"active\":" + active + "}"
+
+                  @JavascriptInterface
+                  fun setPct(p: Int) {
+                      runOnUiThread {
+                          prefs.edit().putInt("pct", p).apply()
+                          if (active) send(p)
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun toggle() {
+                      runOnUiThread {
+                          if (!active) {
+                              active = true
+                              prefs.edit().putBoolean("active", true).apply()
+                              send(prefs.getInt("pct", 100))
+                          } else {
+                              active = false
+                              prefs.edit().putBoolean("active", false).apply()
+                              stopService(Intent(this@MainActivity, VolumeService::class.java))
+                              finishAndRemoveTask()
+                          }
+                      }
+                  }
+              }
+
               override fun onCreate(s: Bundle?) {
                   super.onCreate(s)
                   if (Build.VERSION.SDK_INT >= 33)
                       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
-                  val d = resources.displayMetrics.density
-                  var active = prefs.getBoolean("active", false)
+                  prefs = getSharedPreferences("p", MODE_PRIVATE)
+                  active = prefs.getBoolean("active", false)
+                  window.statusBarColor = Color.parseColor("#050505")
+                  window.navigationBarColor = Color.parseColor("#050505")
 
-                  val title = TextView(this).apply {
-                      text = "Volume Curb"
-                      textSize = 24f
-                      setTextColor(Color.WHITE)
-                      typeface = Typeface.DEFAULT_BOLD
-                      gravity = Gravity.CENTER
-                      setPadding(0, (32 * d).toInt(), 0, 0)
-                  }
-                  val slider = SliderView(this)
-                  slider.pct = prefs.getInt("pct", 100)
-                  val button = Button(this).apply {
-                      isAllCaps = false
-                      textSize = 18f
-                      setTextColor(Color.WHITE)
-                  }
-
-                  fun send() {
-                      startForegroundService(Intent(this, VolumeService::class.java).putExtra("pct", slider.pct))
-                  }
-                  fun styleButton() {
-                      button.text = if (active) "Close" else "Active"
-                      button.background = GradientDrawable().apply {
-                          cornerRadius = 30 * d
-                          setColor(if (active) 0xFFE53935.toInt() else 0xFF0288D1.toInt())
-                      }
-                  }
-
-                  slider.onChange = { p ->
-                      prefs.edit().putInt("pct", p).apply()
-                      if (active) send()
-                  }
-                  button.setOnClickListener {
-                      if (!active) {
-                          active = true
-                          prefs.edit().putBoolean("active", true).apply()
-                          send()
-                          styleButton()
-                      } else {
-                          active = false
-                          prefs.edit().putBoolean("active", false).apply()
-                          stopService(Intent(this, VolumeService::class.java))
-                          finishAndRemoveTask()
-                      }
-                  }
-                  styleButton()
-
-                  setContentView(LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(0xFF121212.toInt())
-                      addView(title)
-                      addView(slider, LinearLayout.LayoutParams(-1, 0, 1f))
-                      addView(button, LinearLayout.LayoutParams(-1, (56 * d).toInt()).apply {
-                          setMargins((48 * d).toInt(), (8 * d).toInt(), (48 * d).toInt(), (32 * d).toInt())
-                      })
-                  })
-                  if (active) send()
+                  val web = WebView(this)
+                  web.setBackgroundColor(Color.parseColor("#050505"))
+                  web.overScrollMode = View.OVER_SCROLL_NEVER
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.addJavascriptInterface(Bridge(), "Native")
+                  setContentView(web)
+                  web.loadUrl("file:///android_asset/index.html")
+                  if (active) send(prefs.getInt("pct", 100))
               }
           }
           EOF_FILE
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html <<'EOF_FILE'
+          <!DOCTYPE html>
+          <html lang="en" style="background:#050505">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>Sound Curb</title>
+          <style>
+          :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
+          html,body{height:100%;margin:0}
+          body{overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:space-between;background:none;padding:26px 0 30px;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          #bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+          .title{width:min(210px,56vw);height:auto;filter:drop-shadow(0 0 10px rgba(255,255,255,.35)) drop-shadow(0 3px 6px rgba(0,0,0,.8))}
+          #slider{flex:none;height:min(380px,48vh)}
+
+          /* ===== Glass Slider CSS ===== */
+          .gs{--p:.5;--w:86px;--gap:0px;position:relative;width:var(--w);height:338px;border-radius:99px;
+            touch-action:none;cursor:pointer;user-select:none;-webkit-user-select:none;color:#fff;
+            background:rgba(255,255,255,.01);backdrop-filter:brightness(1.5);-webkit-backdrop-filter:brightness(1.5);
+            box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),inset 0 2px 2px rgba(255,255,255,.35),0 10px 30px rgba(0,0,0,.5)}
+          .gs-fill{position:absolute;left:var(--gap);right:var(--gap);bottom:var(--gap);border-radius:99px;
+            height:calc(var(--w) - 2*var(--gap) + (100% - var(--w))*var(--p));
+            background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.1) 14%,rgba(255,255,255,.06) 60%,rgba(255,255,255,.12));
+            backdrop-filter:brightness(1.3);-webkit-backdrop-filter:brightness(1.3);
+            box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.6),inset 0 3px 5px rgba(255,255,255,.55),inset 0 -3px 6px rgba(255,255,255,.2),0 -4px 10px rgba(0,0,0,.3)}
+          .gs-info{position:absolute;left:0;right:0;bottom:24px;display:grid;justify-items:center;gap:6px;
+            font:600 20px system-ui,sans-serif;pointer-events:none;text-shadow:0 1px 3px #000,0 0 8px rgba(0,0,0,.8)}
+          .gs::after{content:"";position:absolute;inset:3px;border-radius:99px;pointer-events:none;
+            background:linear-gradient(180deg,rgba(255,255,255,.04),transparent 12%);
+            box-shadow:inset 0 2px 2px -1px rgba(255,255,255,.45)}
+          .gs:focus-visible{outline:2px solid #fff;outline-offset:6px}
+
+          .gb{position:relative;width:min(260px,72vw);height:62px;border:0;padding:0;border-radius:99px;color:#fff;cursor:pointer;
+            font:600 19px system-ui,sans-serif;letter-spacing:.6px;text-shadow:0 1px 3px #000,0 0 8px rgba(0,0,0,.8);
+            background:rgba(255,255,255,.04);backdrop-filter:brightness(1.5);-webkit-backdrop-filter:brightness(1.5);
+            box-shadow:inset 0 0 0 1px rgba(255,255,255,.3),inset 0 2px 3px rgba(255,255,255,.4),inset 0 -3px 6px rgba(255,255,255,.12),0 10px 30px rgba(0,0,0,.5);
+            transition:transform .12s,background .25s,box-shadow .25s}
+          .gb:active{transform:scale(.96)}
+          .gb::after{content:"";position:absolute;inset:3px;border-radius:99px;pointer-events:none;
+            background:linear-gradient(180deg,rgba(255,255,255,.08),transparent 45%);box-shadow:inset 0 2px 2px -1px rgba(255,255,255,.5)}
+          .gb.close{background:rgba(255,70,70,.14);
+            box-shadow:inset 0 0 0 1px rgba(255,130,130,.55),inset 0 2px 3px rgba(255,180,180,.5),inset 0 -3px 6px rgba(255,80,80,.25),0 10px 30px rgba(0,0,0,.5)}
+          </style>
+          </head>
+          <body>
+          <canvas id="bg" aria-hidden="true"></canvas>
+          <script>
+          function drawBg(){
+            const c=document.getElementById('bg'),d=Math.min(devicePixelRatio||1,3),W=c.clientWidth,H=c.clientHeight,x=c.getContext('2d');
+            c.width=W*d;c.height=H*d;x.scale(d,d);
+            const weave=(base,hi)=>{
+              const t=document.createElement('canvas'),S=Math.round(12*d);t.width=t.height=S;
+              const g=t.getContext('2d');g.scale(S/12,S/12);g.fillStyle=base;g.fillRect(0,0,12,12);
+              // 2/2 twill: short threads stepping diagonally, like real carbon fibre
+              g.fillStyle=hi;
+              for(let r=0;r<4;r++)for(let k=0;k<4;k++){
+                if((r+k)%4<2) g.fillRect(k*3,r*3,3,2.4);
+              }
+              const p=x.createPattern(t,'repeat');p.setTransform(new DOMMatrix().scale(12/S));return p;
+            };
+            const grad=(g,stops)=>{stops.forEach(([o,col])=>g.addColorStop(o,col));return g};
+            const fill=s=>{x.fillStyle=s;x.fillRect(0,0,W,H)};
+            fill(weave('#070707','#232323'));
+            fill(grad(x.createRadialGradient(W*.4,H*.52,0,W*.4,H*.52,H*.62),[[0,'rgba(0,0,0,0)'],[1,'rgba(0,0,0,.92)']]));
+            // wavy ripples inside the fabric
+            [.3,.46,.62].forEach(y=>{
+              [[0,'rgba(190,190,190,.006)'],[H*.07,'rgba(0,0,0,.045)']].forEach(([off,col])=>{
+                for(let i=10;i>0;i--){
+                  x.beginPath();x.moveTo(-20,H*y+off);
+                  x.bezierCurveTo(W*.3,H*(y-.1)+off,W*.6,H*(y+.1)+off,W+20,H*(y-.04)+off);
+                  x.lineWidth=i*7;x.strokeStyle=col;x.stroke();
+                }
+              });
+            });
+            // soft fold at the top right
+            const fold=()=>{x.beginPath();x.moveTo(W*.58,-20);x.bezierCurveTo(W*.88,H*.12,W*.72,H*.34,W*1.1,H*.52)};
+            for(let i=14;i>0;i--){
+              fold();x.lineWidth=i*5;x.strokeStyle='rgba(200,200,200,.007)';x.stroke();
+              x.save();x.translate(i*3+14,0);fold();x.lineWidth=i*5;x.strokeStyle='rgba(0,0,0,.09)';x.stroke();x.restore();
+            }
+            // lower layer with a lit edge
+            const edge=()=>{x.moveTo(-20,H*.9);x.bezierCurveTo(W*.35,H*.8,W*.65,H*.66,W+20,H*.52)};
+            for(let i=12;i>0;i--){x.beginPath();edge();x.lineWidth=i*6;x.strokeStyle='rgba(0,0,0,.08)';x.stroke()}
+            x.save();x.beginPath();edge();x.lineTo(W+20,H+20);x.lineTo(-20,H+20);x.clip();
+            fill(weave('#0e0e0e','#333'));
+            fill(grad(x.createLinearGradient(W*.55,H*.65,W*.75,H),[[0,'rgba(0,0,0,0)'],[1,'rgba(0,0,0,.75)']]));
+            x.restore();
+            [[7,.04],[3,.09],[1,.3]].forEach(([w,a])=>{
+              x.beginPath();edge();x.lineWidth=w;
+              x.strokeStyle=grad(x.createLinearGradient(0,0,W,0),[[0,'rgba(255,255,255,0)'],[.45,`rgba(255,255,255,${a})`],[1,'rgba(255,255,255,0)']]);
+              x.stroke();
+            });
+            // bend the weave so it follows the waves
+            const copy=document.createElement('canvas');copy.width=c.width;copy.height=c.height;
+            copy.getContext('2d').drawImage(c,0,0);
+            const A=H*.018;
+            for(let i=0;i<W;i+=2){
+              const dy=Math.sin(i/W*Math.PI*2.4)*A;
+              x.drawImage(copy,i*d,0,2*d,c.height,i,dy-A,2,H+2*A);
+            }
+          }
+          drawBg();addEventListener('resize',drawBg);
+          </script>
+          <svg class="title" viewBox="-20 -697 4226 790" role="img" aria-label="Sound Curb"><path fill="#fff" d="M450 -181C450 -222 434 -243 360 -301C287 -358 275 -375 275 -418C275 -483 324 -539 383 -539C425 -539 440 -521 451 -457L517 -504C511 -559 481 -586 428 -586C325 -586 208 -472 208 -373C208 -328 229 -295 287 -250C355 -196 373 -169 373 -123C373 -45 298 24 211 24C168 24 124 5 97 -25C76 -48 68 -69 60 -113L44 -102L0 2C35 49 82 71 147 71C300 71 450 -54 450 -181ZM909 -319C909 -373 872 -411 819 -411C779 -411 715 -382 656 -338C592 -290 547 -186 547 -87C547 -26 581 13 634 13C662 13 690 3 736 -21C786 -49 819 -74 837 -98C877 -152 909 -250 909 -319ZM832 -265C832 -223 818 -171 793 -122C765 -65 729 -34 691 -34C650 -34 624 -71 624 -128C624 -244 697 -364 767 -364C807 -364 832 -325 832 -265ZM1374 -109 1369 -118C1351 -106 1282 -60 1267 -60C1254 -60 1253 -78 1253 -92C1253 -146 1304 -343 1328 -412C1314 -404 1257 -376 1245 -370L1194 -147C1192 -140 1172 -122 1170 -116C1153 -105 1084 -59 1067 -59C1050 -59 1046 -81 1046 -95C1046 -135 1077 -245 1094 -310C1100 -336 1112 -383 1112 -395C1112 -404 1108 -409 1099 -409C1081 -409 972 -342 943 -326L941 -299C961 -309 994 -328 1011 -328C1021 -328 1024 -317 1024 -309C1024 -253 971 -114 971 -36C971 -13 977 14 1004 14C1029 14 1165 -79 1183 -92C1180 -72 1173 -27 1173 -8C1173 3 1180 13 1193 13C1219 13 1323 -58 1361 -87C1366 -90 1372 -107 1374 -109ZM1840 -128C1740 -71 1736 -69 1726 -69C1716 -69 1710 -80 1710 -96C1710 -117 1717 -150 1736 -219C1783 -387 1783 -387 1783 -394C1783 -405 1776 -411 1763 -411C1748 -411 1726 -402 1690 -379L1553 -294C1562 -327 1577 -390 1577 -398C1577 -405 1571 -411 1564 -411C1553 -411 1481 -374 1407 -330L1401 -304C1465 -333 1469 -334 1478 -334C1485 -334 1490 -328 1490 -320C1490 -299 1471 -216 1446 -125L1423 -44L1409 10L1484 -19L1543 -254C1668 -333 1671 -334 1685 -334C1692 -334 1696 -329 1696 -321C1696 -306 1688 -268 1659 -154C1637 -65 1633 -48 1633 -29C1633 -15 1637 -2 1648 16C1694 -5 1763 -48 1833 -100ZM2273 -100 2277 -131C2264 -123 2254 -116 2249 -113C2194 -75 2166 -59 2157 -59C2149 -59 2143 -70 2143 -85C2143 -118 2227 -480 2248 -542C2270 -602 2292 -625 2328 -625C2341 -625 2351 -623 2374 -617L2409 -673C2394 -676 2386 -677 2377 -677C2353 -677 2340 -673 2317 -660C2292 -646 2258 -620 2230 -594C2181 -547 2178 -540 2152 -437L2144 -405C2126 -409 2111 -411 2103 -411C2072 -411 1986 -357 1946 -313C1912 -274 1867 -133 1867 -64C1867 -26 1887 13 1905 13C1924 13 1968 -14 2073 -90C2068 -65 2065 -36 2065 -18C2065 2 2073 13 2087 13C2103 13 2190 -40 2273 -100ZM2081 -127C1996 -67 1974 -54 1960 -54C1946 -54 1939 -69 1939 -98C1939 -131 1945 -169 1957 -213C1986 -314 2025 -364 2076 -364C2094 -364 2107 -357 2128 -337ZM2962 -33 2969 -63C2877 0 2809 26 2739 26C2660 26 2610 -34 2610 -129C2610 -337 2757 -544 2905 -544C2965 -544 2995 -507 3001 -428L3075 -491C3066 -560 3030 -591 2958 -591C2871 -591 2770 -540 2682 -452C2585 -355 2528 -222 2528 -92C2528 11 2585 73 2681 73C2767 73 2876 32 2962 -33ZM3474 -109 3469 -118C3451 -106 3382 -60 3367 -60C3354 -60 3353 -78 3353 -92C3353 -146 3404 -343 3428 -412C3414 -404 3357 -376 3345 -370L3294 -147C3292 -140 3272 -122 3270 -116C3253 -105 3184 -59 3167 -59C3150 -59 3146 -81 3146 -95C3146 -135 3177 -245 3194 -310C3200 -336 3212 -383 3212 -395C3212 -404 3208 -409 3199 -409C3181 -409 3072 -342 3043 -326L3041 -299C3061 -309 3094 -328 3111 -328C3121 -328 3124 -317 3124 -309C3124 -253 3071 -114 3071 -36C3071 -13 3077 14 3104 14C3129 14 3265 -79 3283 -92C3280 -72 3273 -27 3273 -8C3273 3 3280 13 3293 13C3319 13 3423 -58 3461 -87C3466 -90 3472 -107 3474 -109ZM3829 -403C3810 -409 3802 -411 3792 -411C3774 -411 3753 -402 3726 -383L3667 -340C3668 -348 3670 -353 3670 -356C3678 -389 3679 -395 3679 -400C3679 -406 3673 -411 3666 -411C3653 -411 3565 -368 3504 -331L3501 -304C3555 -332 3561 -334 3573 -334C3586 -334 3592 -327 3592 -313C3592 -299 3582 -252 3570 -209L3510 10L3587 -19L3662 -304C3696 -329 3719 -339 3746 -339C3768 -339 3781 -331 3799 -308ZM4179 -335C4179 -381 4156 -411 4120 -411C4087 -411 4059 -396 3959 -325C3965 -348 3968 -364 3970 -371C3992 -479 3992 -479 3995 -488C4003 -520 4018 -559 4029 -578C4046 -607 4064 -616 4102 -616H4130H4145L4186 -674C4172 -676 4151 -677 4141 -677C4105 -677 4087 -666 4003 -597C3935 -542 3935 -542 3900 -386L3843 -139L3807 13L3817 17L3849 -10C3877 0 3898 5 3917 5C3937 5 3955 -1 3981 -17C4002 -31 4025 -44 4049 -58C4084 -77 4106 -99 4123 -131C4155 -188 4179 -276 4179 -335ZM4068 -152C4041 -85 4006 -52 3962 -52C3942 -52 3922 -58 3896 -71L3949 -284C4006 -326 4041 -344 4064 -344C4084 -344 4097 -325 4097 -295C4097 -255 4085 -195 4068 -152Z"/></svg>
+          <div id="slider"></div>
+          <button class="gb" id="btn" type="button">Active</button>
+          <script>
+          /* ===== Glass Slider JS ===== */
+          function GlassSlider(el,{min=0,max=100,step=1,value=50,label='Volume',format=v=>v,onChange}={}){
+            el.classList.add('gs');
+            el.innerHTML='<div class="gs-fill"></div><div class="gs-info"><svg width="30" height="26" viewBox="0 0 30 26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M2 9h5l7-6v20l-7-6H2z" fill="currentColor" stroke-linejoin="round"/><path d="M19 9q3 4 0 8M23 5q6 8 0 16"/></svg><span></span></div>';
+            Object.entries({role:'slider',tabindex:0,'aria-label':label,'aria-orientation':'vertical','aria-valuemin':min,'aria-valuemax':max})
+              .forEach(([k,v])=>el.setAttribute(k,v));
+            let val;
+            const set=v=>{
+              const next=Math.min(max,Math.max(min,min+Math.round((v-min)/step)*step));
+              if(next===val) return;
+              val=next;
+              el.style.setProperty('--p',(val-min)/(max-min||1));
+              el.setAttribute('aria-valuenow',val);
+              el.querySelector('span').textContent=format(val);
+              onChange&&onChange(val);
+            };
+            const move=e=>{
+              const r=el.getBoundingClientRect();
+              const v=min+(r.bottom-e.clientY-r.width/2)/(r.height-r.width)*(max-min);
+              set(min<0&&Math.abs(v)<4?0:v);
+            };
+            el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);move(e)});
+            el.addEventListener('pointermove',e=>{if(el.hasPointerCapture(e.pointerId))move(e)});
+            el.addEventListener('keydown',e=>{
+              const d={ArrowUp:step,ArrowRight:step,ArrowDown:-step,ArrowLeft:-step}[e.key];
+              if(d){e.preventDefault();set(val+d)}
+            });
+            set(value);
+            return {get value(){return val},set value(v){set(v)}};
+          }
+
+          /* ===== Murmur logic ===== */
+          let startPct=100,active=false,ready=false;
+          try{const st=JSON.parse(Native.state());startPct=st.pct;active=st.active}catch(e){}
+          /* bottom: -100..0 = 0..100% of the phone volume.
+             top: 0..100 shows 100..200% but really works as 100..800% */
+          const toV=p=>p<=100?p-100:Math.round((p-100)/7);
+          const real=v=>v<=0?100+v:100+7*v;
+          const shown=v=>100+v;
+          GlassSlider(document.getElementById('slider'),{min:-100,max:100,value:toV(startPct),
+            format:v=>shown(v)+'%',
+            onChange:v=>{if(ready)try{Native.setPct(real(v))}catch(e){}}});
+          ready=true;
+          const b=document.getElementById('btn');
+          const paint=()=>{b.textContent=active?'Close':'Active';b.classList.toggle('close',active)};
+          b.addEventListener('click',()=>{try{Native.toggle()}catch(e){}active=!active;paint()});
+          paint();
+          </script>
+          </body>
+          </html>
+          EOF_FILE
+      - name: Add fixed signing key (so every build updates the old app)
+        run: echo "MIIKZgIBAzCCChAGCSqGSIb3DQEHAaCCCgEEggn9MIIJ+TCCBcAGCSqGSIb3DQEHAaCCBbEEggWtMIIFqTCCBaUGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFGXw1oD9iqVtawOc/nhXarD1FSLuAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQy/l1zKfig7pUAXAaqIusWQSCBNAWAU/sYX1ehleJn3YsrokBAjeqtx3QjS9+khVT4wzv6gMEyCEksXy2t7R20U6B5OZ9LiIN8IgxWuTrHZ6ZHnbPrOTJV4DtRZfFf1R/U85tBa0f5PjxBXgc18qjgpcUdV6BtZJLYZhfqcUx6j8cWLWgkobzZsNtJFGUFNc0QFb0jb+9uQjC1K7DHKiqXrUHPauDXtVD8KAnsMQxIWKCs+76MmmFRoH02CYTdq8rWwSiZPiiFJMckGER5Dv5I0sujgm2lw8U+2mE2rB6gDbY6sNkz/jb0w7+L/7nJMuOUjSgBptwJEqIIv1zrBwvLsqcAHXeIvn8npTYzZAlrx1ozl+OTZLJYbLfy0h4wsQPUYScmXK1J7DMV4kON0es/+1aXCqOVvuyWCXJEwjGAn8JIk9g6ncOkSJg4Cdiho4u+Ekq8j1NedDc52Wlt45F/f+RJSfhcU4KFSXaleDMoBtOSnOr2MLWC6SBDZbVLj8up0cWdNUZ3K32Jm+CgnKk9uedf8RIj6j5ckJI2j2NNRdQOmX6GKUyFu78K12DU7Ol2uUELEH1svMLVEC0xmitk4x+FfD/TIbo71R2wZmOzBDmkXvUPKOPZEMmxIgd6JaFyP232c8uN4ZqThGoSshhvU7u4dCMO93Yv9iBY+J3xFIwZSHkLe4Gr8vjqhbqBd4EqMDZ+is/VlM2Yq88veNR7TKvvM+9F8vJ3rrEFHIieiGS5rAJwBMJWgEwzyOG2Gpo9YJ5Sz4J0xdVFBUdZ3TG7LuTf8F4yJchVeoU6zvKxHRUvwF8Jm8KmFaXM6x1wStoVzDM2nK3Fme/K6eERc6b6o7V4087I+NJRSCw887iq72ok9loRuHpIG7yOjcw5/hHhgyOV5STiAxddN6LXZ5RBt+U8fd9bssgAfOY95h1X7Ftv6dRHpJiCqJbvUBBLMqrVNlTE+f0TecEWG7MPBYfT8trH3OGEcQvzF+/pWxJBrxvKckuXlpJ0fr8vbQ08GdRHn0awDA4+1904+YPSkcoyNBd3gHgeEc/ltyaH+zWxAu1EaGJnnpBGrBzFSgF3KEmPaZaZ26X4ZBjHrz0TR7u0HmIUa0f2kJXd6D20gApx2snvXc2aLBJAeitg2RovhC3RdxcTKyNfuSqpIs8GxF3rPsey8GGT9qD0NcfZd0jnM9Dr+BySxxy6wHWFXXkUXbTXh0FgEJWiDzjjlixbUYZlokAnal/1xfozw31gPZDOcJzVqnJJUZcFEvuP+Rj+CcvqGCHvVvCJpvwXOFF4iFgL37X6+eouFBlVM/Rq1HCA7HKgAImgq1IAu80yPeZie1nDNxJUAXUqCW/lUfnVYQzd7vgIHdZddIAx3OInP9+yfeDodG286jP4Pa9xhgUTcQMDy8c62WXnKfz/9NP7GsmLSb8gf4gPEzdyYas901KwYIBpfGTNba4UiXoDQc9KCmBCNtTilTeErefohLybS/Rl1y5kqkygc+cb6a15ZKs0gRR2k2KmcnTDYvZ+EQknPlz7NHpKVIzrZG3y7jQ1H7gsnadX6Tyfdo/9xKaeswJp1F/fkaJjridhQYmLt/5THt06nFPIHYUNYZiYLEKfuIQYw4ZQh24iKD8xQ+6oTAbnHbhhABX7W7BoS7pTrL8HR+JJXrEQDFSMC0GCSqGSIb3DQEJFDEgHh4AYQBuAGQAcgBvAGkAZABkAGUAYgB1AGcAawBlAHkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5Njc4MDMyMjk2NjCCBDEGCSqGSIb3DQEHBqCCBCIwggQeAgEAMIIEFwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBQs99TeIZwWLG75LeUmclHQ10D9sQICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEEofuk5adP/0Iol+MS+TSCmAggOg1WxiNBdgZkgbP9tPSAT2Z7xYNCBf9KEbz4l5MdJTuAfVqvy699SL0cqpJdYkQmuKsqE1oaAxVpNCajo70dePZra/h+dZTTnWBGHViwgmqoqHDdb6Doz73SVlhpIBx55VHCoG3PWjXhhqSdNW0r7Aa4nnn74AlYkDMZNp/K5ctUFeQbP8TSv18PQByHcKAbRps5im7/jOimkXmQcnWxZU4ryGXAAd+mAE5WjLJC8WhhXLKoGPacN0weDf2Ffxajss1XfU8xjyNDK2y0qsHJH9JpZZgw19Ftq8ebtYL0IV4VtFlxlGcEyV+hG0iF+t8o2sgHeIOtCcCDYkX1+g50b003jkWOGXKtwI7/7aRinmmrMF4RQw8leNUxWDNcslvlxdIh1TtsuY4Wqfw5xMk4mHJnkxy6lFrb0n01lPAZYavasWYrsadkFzj0PiG3k9ux0NnyMe81UNUyOT6Ag1/cXIUHsRtvSwZNsGIvhTrymtjOFiHUsNfiuO/gN/u+5cCGPznDPx4lN4qot/2FB4iLYVfYbbW2IAWCnzMQNtcwbsB+QNuebB1FKx/cRAHazzF/QQfKqaaIZ/Gw0N9JeeoeAdTUw/4PlmhbcOUwxCzrY3vUQyZl5mPxfWqYnCnoodHkHcNu4+Q+LNAhvI+eMoKWaNztUhxH4VXOS8Q8lrUbnIlf6V39zx0ZAzr0Jtq7ozGAEHhwXkBlNKUblYicr9mh5UO6rJwQqEcD7GHRDkv88/tCHlA/3r97vVMkxYLlKI6rfu7RKRaL36JycU6ZaOqausqAgdrD2FbX0KlAqc4xYJne06Jdnr35JuwI3ZEBF0ngaa+2cKZKgaUDVC3UU1yz4+6rtiPkylskCMAewIut232rxSq84GLHT0UNi1NNefR5eb+3AU/YWGd0D5hbAaNHhZNAxEyKiA799+lGkoIMLSx2S/81+sNkRTWe4Xc6xd+0X/6afWOcx28zENdZ1UJ6W0w48szIWl372/a7AZ8N8yW/+5t4j7zw8/86PClEOlO5N4yYgdNxLMnjwt5JysXP9pghb4bKsGRdioWuGZ3AbEFWmvOuCTEDhcwF9NeFZg3eUW6DzKtnPZTUMp1EwMxScG/bRx13EMhwNzJgJjHWtaEl9xzmIhahXk2NBwkdQPATHnE7lIygsWI4J/VPRLhWF+V8LWgkO3abBvNuml0fBFf3qJChZJ3IMzAz99Tbjy6xTbltIXXJT+ixzJ0+XcGQEqMDBNMDEwDQYJYIZIAWUDBAIBBQAEIHN3nYk7MgEk6l8sFzopR+vJ3eC1DjQEUJpsYchZvKDoBBRk/0mS4Uho3x+9DdW6lRDjtyGDCgICJxA=" | base64 -d > murmur.jks
       - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoundCurb-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
-          gh release create "v${{ github.run_number }}" app-debug.apk --repo "${{ github.repository }}" --title "Volume Curb v${{ github.run_number }}" --notes "Debug APK" --latest
+          gh release create "v${{ github.run_number }}" app-debug.apk --repo "${{ github.repository }}" --title "Sound Curb v${{ github.run_number }}" --notes "Debug APK" --latest
