@@ -17,7 +17,6 @@ jobs:
           gradle-version: 8.7
       - name: Create project files
         run: |
-          mkdir -p app/src/main/java/com/example/softvolume
           cat > settings.gradle.kts <<'EOF_FILE'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -25,7 +24,7 @@ jobs:
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "SoftVolume"
+          rootProject.name = "VolumeCurb"
           include(":app")
           EOF_FILE
           cat > build.gradle.kts <<'EOF_FILE'
@@ -38,16 +37,17 @@ jobs:
           org.gradle.jvmargs=-Xmx2g
           android.useAndroidX=true
           EOF_FILE
+          mkdir -p app
           cat > app/build.gradle.kts <<'EOF_FILE'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
           android {
-              namespace = "com.example.softvolume"
+              namespace = "com.volumecurb"
               compileSdk = 34
               defaultConfig {
-                  applicationId = "com.example.softvolume"
+                  applicationId = "com.volumecurb"
                   minSdk = 26
                   targetSdk = 34
                   versionCode = 1
@@ -60,6 +60,7 @@ jobs:
               kotlinOptions { jvmTarget = "17" }
           }
           EOF_FILE
+          mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -69,7 +70,9 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
               <application
-                  android:label="Soft Volume"
+                  android:label="Volume Curb"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -84,8 +87,64 @@ jobs:
               </application>
           </manifest>
           EOF_FILE
-          cat > app/src/main/java/com/example/softvolume/VolumeService.kt <<'EOF_FILE'
-          package com.example.softvolume
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#121212</color>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group android:translateX="6.75" android:translateY="-2">
+                  <path
+                      android:fillColor="#4FC3F7"
+                      android:pathData="M28,40 L36,40 L46,31 L46,61 L36,52 L28,52 Z" />
+                  <path
+                      android:strokeColor="#4FC3F7"
+                      android:strokeWidth="3"
+                      android:strokeLineCap="round"
+                      android:pathData="M54,38 Q60,46 54,54" />
+                  <path
+                      android:strokeColor="#4FC3F7"
+                      android:strokeWidth="3"
+                      android:strokeLineCap="round"
+                      android:pathData="M60,33 Q70,46 60,59" />
+              </group>
+              <group android:translateY="-2">
+                  <path
+                      android:strokeColor="#555555"
+                      android:strokeWidth="4"
+                      android:strokeLineCap="round"
+                      android:pathData="M30,76 L78,76" />
+                  <path
+                      android:strokeColor="#4FC3F7"
+                      android:strokeWidth="4"
+                      android:strokeLineCap="round"
+                      android:pathData="M30,76 L54,76" />
+                  <path
+                      android:fillColor="#FFFFFF"
+                      android:pathData="M49,76 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+              </group>
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/volumecurb
+          cat > app/src/main/java/com/volumecurb/VolumeService.kt <<'EOF_FILE'
+          package com.volumecurb
 
           import android.app.*
           import android.content.Intent
@@ -103,26 +162,28 @@ jobs:
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   startAsForeground()
-                  val mb = intent?.getIntExtra("mb", Int.MIN_VALUE)
-                      ?.takeIf { it != Int.MIN_VALUE }
-                      ?: getSharedPreferences("p", MODE_PRIVATE).getInt("mb", 0)
-                  apply(mb)
+                  val pct = intent?.getIntExtra("pct", -1)?.takeIf { it >= 0 }
+                      ?: getSharedPreferences("p", MODE_PRIVATE).getInt("pct", 100)
+                  apply(pct)
                   return START_STICKY
               }
 
-              private fun apply(mb: Int) {
+              // pct = percent of the phone's current volume (100 = unchanged)
+              private fun apply(pct: Int) {
+                  val mb = if (pct <= 0) -9000
+                  else maxOf(-9000, Math.round(2000.0 * Math.log10(pct / 100.0)).toInt())
                   try {
                       if (enhancer == null) enhancer = LoudnessEnhancer(0)
                       enhancer?.setTargetGain(mb)
                       enhancer?.enabled = true
                   } catch (_: Exception) {}
-                  // Extra attenuation for the very quiet part of the slider
                   try {
                       if (eq == null) eq = Equalizer(1000, 0)
                       val e = eq!!
                       if (mb < 0) {
-                          val min = e.bandLevelRange[0]
-                          for (b in 0 until e.numberOfBands) e.setBandLevel(b.toShort(), maxOf(mb, min.toInt()).toShort())
+                          val min = e.bandLevelRange[0].toInt()
+                          for (b in 0 until e.numberOfBands)
+                              e.setBandLevel(b.toShort(), maxOf(mb, min).toShort())
                           e.enabled = true
                       } else e.enabled = false
                   } catch (_: Exception) {}
@@ -130,10 +191,10 @@ jobs:
 
               private fun startAsForeground() {
                   val nm = getSystemService(NotificationManager::class.java)
-                  nm.createNotificationChannel(NotificationChannel("vol", "Soft Volume", NotificationManager.IMPORTANCE_LOW))
+                  nm.createNotificationChannel(NotificationChannel("vol", "Volume Curb", NotificationManager.IMPORTANCE_LOW))
                   val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
                   val n = Notification.Builder(this, "vol")
-                      .setContentTitle("Soft Volume is active")
+                      .setContentTitle("Volume Curb is active")
                       .setContentText("Tap to adjust")
                       .setSmallIcon(android.R.drawable.ic_lock_silent_mode)
                       .setContentIntent(pi).build()
@@ -148,47 +209,82 @@ jobs:
               }
           }
           EOF_FILE
-          cat > app/src/main/java/com/example/softvolume/MainActivity.kt <<'EOF_FILE'
-          package com.example.softvolume
+          mkdir -p app/src/main/java/com/volumecurb
+          cat > app/src/main/java/com/volumecurb/MainActivity.kt <<'EOF_FILE'
+          package com.volumecurb
 
           import android.Manifest
           import android.app.Activity
           import android.content.Context
           import android.content.Intent
           import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
           import android.os.Build
           import android.os.Bundle
           import android.view.Gravity
           import android.view.MotionEvent
           import android.view.View
+          import android.widget.Button
           import android.widget.LinearLayout
           import android.widget.TextView
 
-          private const val MIN_DB = -50f   // bottom of slider
-          private const val MAX_DB = 15f    // top of slider
-
-          class SliderView(ctx: Context, var onChange: (Float) -> Unit) : View(ctx) {
-              var p = 0.77f // 0 = bottom, 1 = top
+          class SliderView(ctx: Context) : View(ctx) {
+              var pct = 100
+              var onChange: (Int) -> Unit = {}
+              private val d = resources.displayMetrics.density
               private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-              private val normalP = -MIN_DB / (MAX_DB - MIN_DB)
+              private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textAlign = Paint.Align.CENTER
+                  textSize = 22 * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  setShadowLayer(4 * d, 0f, 0f, Color.BLACK)
+              }
+              private val pad: Float get() = 24 * d
 
               override fun onDraw(c: Canvas) {
-                  val cx = width / 2f; val pad = 60f; val h = height - 2 * pad
-                  val ty = pad + h * (1 - p)
-                  paint.color = 0xFF333333.toInt()
-                  c.drawRoundRect(cx - 28, pad, cx + 28, pad + h, 28f, 28f, paint)
-                  paint.color = 0xFF4FC3F7.toInt()
-                  c.drawRoundRect(cx - 28, ty, cx + 28, pad + h, 28f, 28f, paint)
-                  paint.color = Color.WHITE; paint.strokeWidth = 4f
-                  val ny = pad + h * (1 - normalP)
-                  c.drawLine(cx - 60, ny, cx + 60, ny, paint)
-                  c.drawCircle(cx, ty, 48f, paint)
+                  val cx = width / 2f
+                  val half = 50 * d
+                  val top = pad
+                  val bottom = height - pad
+                  val h = bottom - top
+                  val ty = top + h * (1 - pct / 200f)
+                  val track = Path().apply {
+                      addRoundRect(RectF(cx - half, top, cx + half, bottom), 40 * d, 40 * d, Path.Direction.CW)
+                  }
+                  paint.style = Paint.Style.FILL
+                  paint.color = 0xFF232323.toInt()
+                  c.drawPath(track, paint)
+
+                  c.save()
+                  c.clipPath(track)
+                  paint.shader = LinearGradient(0f, ty, 0f, bottom, 0xFF4FC3F7.toInt(), 0x154FC3F7, Shader.TileMode.CLAMP)
+                  c.drawRect(cx - half, ty, cx + half, bottom, paint)
+                  paint.shader = null
+                  // small marks showing the 100% (normal) position
+                  val ny = top + h / 2
+                  paint.color = 0x66FFFFFF
+                  paint.strokeWidth = 2 * d
+                  c.drawLine(cx - half, ny, cx - half + 14 * d, ny, paint)
+                  c.drawLine(cx + half - 14 * d, ny, cx + half, ny, paint)
+                  c.restore()
+
+                  paint.color = Color.WHITE
+                  c.drawCircle(cx, ty, 9 * d, paint)
+                  val textY = if (ty + 60 * d < bottom - 20 * d) ty + 56 * d else ty - 40 * d
+                  c.drawText("$pct%", cx, textY, label)
               }
 
               override fun onTouchEvent(e: MotionEvent): Boolean {
-                  val pad = 60f; val h = height - 2 * pad
-                  p = (1 - (e.y - pad) / h).coerceIn(0f, 1f)
-                  invalidate(); onChange(p)
+                  parent?.requestDisallowInterceptTouchEvent(true)
+                  val h = height - 2 * pad
+                  var v = Math.round((1 - (e.y - pad) / h) * 200).coerceIn(0, 200)
+                  if (Math.abs(v - 100) <= 2) v = 100
+                  if (v != pct) {
+                      pct = v
+                      invalidate()
+                      onChange(pct)
+                  }
                   return true
               }
           }
@@ -199,36 +295,65 @@ jobs:
                   if (Build.VERSION.SDK_INT >= 33)
                       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                   val prefs = getSharedPreferences("p", MODE_PRIVATE)
+                  val d = resources.displayMetrics.density
+                  var active = prefs.getBoolean("active", false)
 
                   val title = TextView(this).apply {
-                      text = "Soft Volume"; textSize = 26f; setTextColor(Color.WHITE)
-                      gravity = Gravity.CENTER; setPadding(0, 48, 0, 0)
+                      text = "Volume Curb"
+                      textSize = 24f
+                      setTextColor(Color.WHITE)
+                      typeface = Typeface.DEFAULT_BOLD
+                      gravity = Gravity.CENTER
+                      setPadding(0, (32 * d).toInt(), 0, 0)
                   }
-                  val label = TextView(this).apply {
-                      textSize = 16f; setTextColor(0xFFAAAAAA.toInt()); gravity = Gravity.CENTER
+                  val slider = SliderView(this)
+                  slider.pct = prefs.getInt("pct", 100)
+                  val button = Button(this).apply {
+                      isAllCaps = false
+                      textSize = 18f
+                      setTextColor(Color.WHITE)
                   }
-                  val slider = SliderView(this) {}
-                  val saved = prefs.getInt("mb", 0)
-                  slider.p = ((saved / 100f) - MIN_DB) / (MAX_DB - MIN_DB)
 
-                  fun update(p: Float) {
-                      val db = MIN_DB + p * (MAX_DB - MIN_DB)
-                      val mb = Math.round(db * 100f)
-                      label.text = if (Math.abs(db) < 0.5f) "Normal" else String.format("%+.0f dB", db)
-                      prefs.edit().putInt("mb", mb).apply()
-                      val i = Intent(this, VolumeService::class.java).putExtra("mb", mb)
-                      startForegroundService(i)
+                  fun send() {
+                      startForegroundService(Intent(this, VolumeService::class.java).putExtra("pct", slider.pct))
                   }
-                  slider.onChange = ::update
-                  label.text = "Drag to adjust"
+                  fun styleButton() {
+                      button.text = if (active) "Close" else "Active"
+                      button.background = GradientDrawable().apply {
+                          cornerRadius = 30 * d
+                          setColor(if (active) 0xFFE53935.toInt() else 0xFF0288D1.toInt())
+                      }
+                  }
+
+                  slider.onChange = { p ->
+                      prefs.edit().putInt("pct", p).apply()
+                      if (active) send()
+                  }
+                  button.setOnClickListener {
+                      if (!active) {
+                          active = true
+                          prefs.edit().putBoolean("active", true).apply()
+                          send()
+                          styleButton()
+                      } else {
+                          active = false
+                          prefs.edit().putBoolean("active", false).apply()
+                          stopService(Intent(this, VolumeService::class.java))
+                          finishAndRemoveTask()
+                      }
+                  }
+                  styleButton()
 
                   setContentView(LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setBackgroundColor(0xFF121212.toInt())
-                      addView(title); addView(label)
+                      addView(title)
                       addView(slider, LinearLayout.LayoutParams(-1, 0, 1f))
+                      addView(button, LinearLayout.LayoutParams(-1, (56 * d).toInt()).apply {
+                          setMargins((48 * d).toInt(), (8 * d).toInt(), (48 * d).toInt(), (32 * d).toInt())
+                      })
                   })
-                  if (saved != 0) startForegroundService(Intent(this, VolumeService::class.java))
+                  if (active) send()
               }
           }
           EOF_FILE
@@ -238,4 +363,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
-          gh release create "v${{ github.run_number }}" app-debug.apk --repo "${{ github.repository }}" --title "Soft Volume v${{ github.run_number }}" --notes "Debug APK" --latest
+          gh release create "v${{ github.run_number }}" app-debug.apk --repo "${{ github.repository }}" --title "Volume Curb v${{ github.run_number }}" --notes "Debug APK" --latest
