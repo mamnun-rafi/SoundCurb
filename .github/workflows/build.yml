@@ -177,12 +177,12 @@ jobs:
               }
 
               // pct = percent of the phone's current volume (100 = unchanged)
-              // below 100: gentle curve (10*log10) so percentages don't drop too fast
+              // below 100: 20*log10, twice the previous reduction (0% = silent)
               // above 100: full amplitude gain (20*log10), up to 800% = +18 dB
               private fun apply(pct: Int) {
                   val mb = when {
                       pct <= 0 -> -9000
-                      pct < 100 -> Math.round(1000.0 * Math.log10(pct / 100.0)).toInt()
+                      pct < 100 -> Math.round(2000.0 * Math.log10(pct / 100.0)).toInt()
                       else -> Math.round(2000.0 * Math.log10(pct / 100.0)).toInt()
                   }
                   try {
